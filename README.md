@@ -241,3 +241,20 @@ Latest verified test suite status:
 - Horizontally scaled WebSocket edge gateways behind a load balancer.
 - Redis Pub/Sub or Kafka fanout so the authoritative engine publishes each ball once (this repo includes an optional Redis Pub/Sub adapter in `src/server/redisAdapter.ts`, currently unverified live due to `WRONGPASS`).
 - In-memory replay cache (e.g., Redis sorted sets) for recent sequences, plus pgBouncer and PostgreSQL read replicas for scorecard/history queries.
+
+
+---
+
+## AI usage log
+
+- AI assistance was used for debugging Google OAuth, reviewing session handoff, and preparing submission documentation.
+- Gemini is also an application feature for grounded match answers, commentary and moderation, with deterministic fallbacks.
+- Review the implementation and verify the final deployed behavior before the walkthrough.
+
+## Test access
+
+Guest access requires no credentials. For authenticated features, use Google sign-in or register with email and complete OTP verification (requires configured email delivery). No shared test password is published. Admin access is provisioned through server-side configuration, not public signup.
+
+## Submission verification
+
+Check the live app in a fresh incognito window, including sign-in, predictions and chat. The feature status table above distinguishes verified, partial and unverified features. Do not treat local tests as proof of live deployment behavior.

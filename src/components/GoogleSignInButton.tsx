@@ -89,8 +89,8 @@ export function GoogleSignInButton({
           callbacks.current.onAuthenticated(session.token, session.user);
         } catch (err) {
           if (!activeRef.current) return;
-          if (err instanceof ApiError && err.status === 401 && Date.now() < deadline && !popup.closed) {
-            timerRef.current = window.setTimeout(() => void poll(), 6000);
+          if (err instanceof ApiError && err.status === 401 && Date.now() < deadline) {
+            timerRef.current = window.setTimeout(() => void poll(), 8000);
             return;
           }
           finish();

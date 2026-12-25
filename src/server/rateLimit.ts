@@ -64,3 +64,6 @@ export const oauthRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
 export const askRateLimiter = new SlidingWindowRateLimiter(15, 60_000);
 export const syncRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
 
+
+// Polling is separate from sign-in starts; allow one attempt every five seconds.
+export const oauthPollRateLimiter = new SlidingWindowRateLimiter(180, 15 * 60_000);

@@ -787,7 +787,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     });
   });
 
-  app.get('/api/auth/google/url', (req, res) => {
+  app.get('/api/auth/google/url', async (req, res) => {
     const rate = oauthRateLimiter.check(`oauth-url:${clientIp(req)}`);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
@@ -808,7 +808,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     }
 
     try {
-      const { url, stateNonceCookie } = createGoogleAuthorizationUrl();
+      const { url, stateNonceCookie } = await createGoogleAuthorizationUrl();
       res.cookie(OAUTH_STATE_COOKIE_NAME, stateNonceCookie, {
         ...OAUTH_STATE_COOKIE_OPTIONS,
         maxAge: 10 * 60 * 1000,
@@ -838,7 +838,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
       return;
     }
 
-    const pending = consumeGoogleOAuthState(state, stateNonce);
+    const pending = await consumeGoogleOAuthState(state, stateNonce);
     if (!code || !pending) {
       res
         .status(400)
@@ -869,7 +869,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
         tv: userRow.tokenVersion,
       });
 
-      const handoffId = createHandoffSession(token, publicUser);
+      const handoffId = await createHandoffSession(token, publicUser);
       res.cookie(GOOGLE_HANDOFF_COOKIE_NAME, handoffId, {
         ...GOOGLE_HANDOFF_COOKIE_OPTIONS,
         maxAge: 2 * 60 * 1000,
@@ -888,7 +888,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     }
   });
 
-  app.post('/api/auth/google/session', (req, res) => {
+  app.post('/api/auth/google/session', async (req, res) => {
     const rate = oauthRateLimiter.check(`oauth-session:${clientIp(req)}`);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
@@ -909,7 +909,14 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     const handoffId = cookies[GOOGLE_HANDOFF_COOKIE_NAME];
     res.clearCookie(GOOGLE_HANDOFF_COOKIE_NAME, GOOGLE_HANDOFF_COOKIE_OPTIONS);
 
-    const session = consumeHandoffSession(handoffId);
+    let session: Awaited<ReturnType<typeof consumeHandoffSession>>;
+    try {
+      session = await consumeHandoffSession(handoffId);
+    } catch {
+      console.error('[oauth] Session handoff database lookup failed.');
+      res.status(500).json({ error: 'Unable to complete Google sign-in. Please try again.' });
+      return;
+    }
     if (!session) {
       res.status(401).json({ error: 'No pending Google sign-in session found.' });
       return;

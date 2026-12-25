@@ -15,9 +15,7 @@ const GOOGLE_ISSUERS: [string, ...string[]] = [
 ];
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const MAX_PENDING_STATES = 1000;
 const HANDOFF_TTL_MS = 2 * 60 * 1000; // 2 minutes (single-use)
-const MAX_HANDOFFS = 2000;
 const JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 export const OAUTH_STATE_COOKIE_NAME = 'oauth_state_nonce';
@@ -28,19 +26,6 @@ export interface GoogleIdentity {
   email: string;
   emailVerified: boolean;
   name: string;
-}
-
-interface PendingStateEntry {
-  nonceHash: string;
-  oidcNonce: string;
-  codeVerifier: string;
-  expiresAt: number;
-}
-
-interface HandoffEntry {
-  token: string;
-  user: PublicUser;
-  expiresAt: number;
 }
 
 interface JwkKey {
@@ -58,13 +43,8 @@ interface JwksCacheEntry {
 }
 
 const globalStore = globalThis as typeof globalThis & {
-  __kbOAuthPendingStates?: Map<string, PendingStateEntry>;
-  __kbOAuthHandoffs?: Map<string, HandoffEntry>;
   __kbGoogleJwksCache?: JwksCacheEntry;
 };
-
-const pendingStates = (globalStore.__kbOAuthPendingStates ??= new Map());
-const handoffSessions = (globalStore.__kbOAuthHandoffs ??= new Map());
 
 interface TestHooks {
   exchangeCode?: (params: {
@@ -82,8 +62,7 @@ export function setGoogleOAuthHandlersForTests(hooks: TestHooks | null): void {
 }
 
 export function resetGoogleOAuthStateForTests(): void {
-  pendingStates.clear();
-  handoffSessions.clear();
+  // OAuth attempts are stored in the database and expire automatically.
 }
 
 export function getAppUrl(): string {
@@ -158,36 +137,24 @@ function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
   return { codeVerifier, codeChallenge };
 }
 
-export function createGoogleAuthorizationUrl(): {
+export async function createGoogleAuthorizationUrl(): Promise<{
   url: string;
   stateNonceCookie: string;
-} {
+}> {
   const config = getGoogleOAuthConfig();
-  if (!config.configured) {
-    throw new Error('Google OAuth is not configured.');
-  }
-
+  if (!config.configured) throw new Error('Google OAuth is not configured.');
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
-  }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldest = pendingStates.keys().next().value;
-    if (!oldest) break;
-    pendingStates.delete(oldest);
-  }
-
   const state = crypto.randomBytes(32).toString('hex');
   const stateNonce = crypto.randomBytes(32).toString('hex');
   const oidcNonce = crypto.randomBytes(24).toString('base64url');
   const { codeVerifier, codeChallenge } = createPkcePair();
 
-  pendingStates.set(state, {
-    nonceHash: sha256Hex(stateNonce),
-    oidcNonce,
-    codeVerifier,
-    expiresAt: now + STATE_TTL_MS,
-  });
+  const db = getDb();
+  await db.execute(sql`DELETE FROM google_oauth_attempts WHERE expires_at <= now()`);
+  await db.execute(sql`INSERT INTO google_oauth_attempts
+    (id, kind, nonce_hash, oidc_nonce, code_verifier, expires_at)
+    VALUES (${state}, 'state', ${sha256Hex(stateNonce)}, ${oidcNonce}, ${codeVerifier},
+      now() + interval '10 minutes')`);
 
   const params = new URLSearchParams({
     client_id: config.clientId,
@@ -207,53 +174,38 @@ export function createGoogleAuthorizationUrl(): {
   };
 }
 
-export function consumeGoogleOAuthState(
+// Atomic, single-use database handoffs work across Cloud Run instances.
+export async function consumeGoogleOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
-): { oidcNonce: string; codeVerifier: string } | null {
+): Promise<{ oidcNonce: string; codeVerifier: string } | null> {
   if (!incomingState || !cookieNonce) return null;
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return null;
-  pendingStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return null;
-
-  if (!constantTimeEqualStrings(entry.nonceHash, sha256Hex(cookieNonce))) {
-    return null;
-  }
-  return {
-    oidcNonce: entry.oidcNonce,
-    codeVerifier: entry.codeVerifier,
-  };
+  const result = await getDb().execute(sql`DELETE FROM google_oauth_attempts
+    WHERE id = ${incomingState} AND kind = 'state'
+      AND nonce_hash = ${sha256Hex(cookieNonce)} AND expires_at > now()
+    RETURNING oidc_nonce, code_verifier`);
+  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string } | undefined;
+  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier } : null;
 }
 
-export function createHandoffSession(token: string, user: PublicUser): string {
-  const now = Date.now();
-  for (const [key, entry] of handoffSessions.entries()) {
-    if (entry.expiresAt <= now) handoffSessions.delete(key);
-  }
-  while (handoffSessions.size >= MAX_HANDOFFS) {
-    const oldest = handoffSessions.keys().next().value;
-    if (!oldest) break;
-    handoffSessions.delete(oldest);
-  }
+export async function createHandoffSession(token: string, user: PublicUser): Promise<string> {
   const handoffId = crypto.randomBytes(32).toString('base64url');
-  handoffSessions.set(handoffId, {
-    token,
-    user,
-    expiresAt: now + HANDOFF_TTL_MS,
-  });
+  await getDb().execute(sql`INSERT INTO google_oauth_attempts
+    (id, kind, payload, expires_at)
+    VALUES (${sha256Hex(handoffId)}, 'handoff', ${JSON.stringify({ token, user })},
+      now() + interval '2 minutes')`);
   return handoffId;
 }
 
-export function consumeHandoffSession(
+export async function consumeHandoffSession(
   handoffId: string | undefined,
-): { token: string; user: PublicUser } | null {
+): Promise<{ token: string; user: PublicUser } | null> {
   if (!handoffId) return null;
-  const entry = handoffSessions.get(handoffId);
-  if (!entry) return null;
-  handoffSessions.delete(handoffId); // Single-use
-  if (entry.expiresAt <= Date.now()) return null;
-  return { token: entry.token, user: entry.user };
+  const result = await getDb().execute(sql`DELETE FROM google_oauth_attempts
+    WHERE id = ${sha256Hex(handoffId)} AND kind = 'handoff' AND expires_at > now()
+    RETURNING payload`);
+  const row = result.rows[0] as { payload: string } | undefined;
+  return row ? JSON.parse(row.payload) as { token: string; user: PublicUser } : null;
 }
 
 export async function exchangeGoogleAuthCode(params: {

@@ -56,6 +56,7 @@ import {
   firebaseSessionRateLimiter,
   loginRateLimiter,
   oauthRateLimiter,
+  oauthPollRateLimiter,
   otpSendRateLimiter,
   otpVerifyRateLimiter,
   passwordResetRateLimiter,
@@ -865,7 +866,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
   });
 
   app.post('/api/auth/google/session', async (req, res) => {
-    const rate = oauthRateLimiter.check(`oauth-session:${clientIp(req)}`);
+    const rate = oauthPollRateLimiter.check(`oauth-session:${clientIp(req)}`);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
       res.status(429).json({

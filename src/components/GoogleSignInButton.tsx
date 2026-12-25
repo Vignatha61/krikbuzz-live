@@ -42,68 +42,64 @@ export function GoogleSignInButton({
 }: GoogleSignInButtonProps) {
   const [connecting, setConnecting] = useState(false);
   const popupRef = useRef<Window | null>(null);
-  const originRef = useRef<string | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const attemptRef = useRef(0);
   const callbacks = useRef({ onAuthenticated, onError });
   callbacks.current = { onAuthenticated, onError };
 
-  const finish = () => {
-    if (timerRef.current !== null) window.clearInterval(timerRef.current);
-    timerRef.current = null;
-    popupRef.current = null;
-    originRef.current = null;
-    setConnecting(false);
-  };
-
-  useEffect(() => {
-    const receive = (event: MessageEvent) => {
-      if (!popupRef.current || event.source !== popupRef.current ||
-          event.origin !== originRef.current) return;
-      const data = event.data as { type?: string; handoff?: string; error?: string } | null;
-      if (data?.type === 'OAUTH_AUTH_ERROR') {
-        finish();
-        callbacks.current.onError(data.error || 'Google sign-in failed.');
-      } else if (data?.type === 'OAUTH_AUTH_SUCCESS' && typeof data.handoff === 'string') {
-        const proof = data.handoff;
-        finish();
-        void api.claimGoogleSession(proof).then(
-          session => callbacks.current.onAuthenticated(session.token, session.user),
-          err => callbacks.current.onError(err instanceof ApiError ? err.message : 'Unable to complete Google sign-in.'),
-        );
-      }
-    };
-    window.addEventListener('message', receive);
-    return () => {
-      window.removeEventListener('message', receive);
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
-      popupRef.current?.close();
-    };
+  useEffect(() => () => {
+    attemptRef.current++;
+    popupRef.current?.close();
   }, []);
 
   const handleClick = async () => {
-    const popup = window.open('about:blank', 'krikbuzz_google_oauth',
-      'width=520,height=660,resizable=yes,scrollbars=yes');
+    const popup = window.open('about:blank', '_blank', 'width=520,height=660,resizable=yes,scrollbars=yes');
     if (!popup) { onError('Please allow popups for this site to continue with Google.'); return; }
     popupRef.current = popup;
+    const attempt = ++attemptRef.current;
     setConnecting(true);
     try {
+      // The secret stays in this tab. Only its SHA-256 digest travels in the URL.
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const proof = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof));
+      const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
       const { redirectUri, configured } = await api.googleStatus();
       if (!configured) throw new Error('Google sign-in is not configured.');
-      const callbackOrigin = new URL(redirectUri).origin;
-      originRef.current = callbackOrigin;
-      popup.location.href = callbackOrigin + '/api/auth/google/start';
+      if (attempt !== attemptRef.current) return;
+      const start = new URL('/api/auth/google/start', redirectUri);
+      start.searchParams.set('proof_hash', hash);
+      popup.location.href = start.toString();
       const deadline = Date.now() + 10 * 60 * 1000;
-      timerRef.current = window.setInterval(() => {
-        // A cross-origin isolation policy can make a live popup appear closed.
-        if (Date.now() > deadline) {
-          finish();
-          onError('Google sign-in timed out. Please try again.');
+      let delay = 5000;
+      // Do not depend on window.opener, postMessage, popup.closed or third-party cookies.
+      while (attempt === attemptRef.current && Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, delay));
+        if (attempt !== attemptRef.current) return;
+        try {
+          const session = await api.claimGoogleSession(proof);
+          if (attempt !== attemptRef.current) return;
+          callbacks.current.onAuthenticated(session.token, session.user);
+          return;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) continue;
+          if (err instanceof ApiError && err.status === 429) {
+            delay = Math.max(10000, err.retryAfterMs ?? 60000);
+            continue;
+          }
+          throw err;
         }
-      }, 1000);
+      }
+      if (attempt === attemptRef.current) onError('Google sign-in timed out. Please try again.');
     } catch (err) {
-      popup.close();
-      finish();
-      onError(err instanceof ApiError ? err.message : 'Unable to start Google sign-in.');
+      if (attempt === attemptRef.current) {
+        popup.close();
+        onError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Unable to start Google sign-in.');
+      }
+    } finally {
+      if (attempt === attemptRef.current) {
+        popupRef.current = null;
+        setConnecting(false);
+      }
     }
   };
 

@@ -287,7 +287,7 @@ const UNSAFE_MARKUP_PATTERN =
 const FLOOD_SPAM_PATTERN = /(.)\1{19,}/;
 
 export async function generateBallAiCommentary(ball: BallDTO): Promise<string | null> {
-  const cacheKey = `${ball.chip}:${ball.extraType ?? 'none'}:${ball.isWicket ? ball.wicketType ?? 'out' : 'play'}:${ball.batterName}:${ball.bowlerName}`;
+  const cacheKey = `${ball.chip}:${ball.extraType ?? 'none'}:${ball.isWicket ? ball.wicketType ?? 'out' : 'play'}:${ball.batterName}:${ball.bowlerName}:${ball.innings}:${ball.displayOver}:${ball.scoreAfter}:${ball.wicketsAfter}:${ball.oversAfter}`;
   const cached = commentaryCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -305,7 +305,7 @@ export async function generateBallAiCommentary(ball: BallDTO): Promise<string | 
 
   try {
     const prompt = [
-      `Write exactly ONE punchy, realistic broadcast cricket commentary sentence (max 20 words) for this key delivery.`,
+      `Write exactly ONE punchy, realistic broadcast cricket commentary sentence (max 20 words) for this delivery.`,
       `Do not invent any player names or extra stats beyond what is given.`,
       `Delivery data:`,
       `- Over: ${ball.displayOver} (Innings ${ball.innings})`,

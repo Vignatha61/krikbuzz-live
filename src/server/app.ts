@@ -871,7 +871,8 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     }
 
     // Defense against CSRF on SameSite=None cookie mutations
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    if (!isAllowedRequestOrigin(req.headers.origin) &&
+        req.headers.origin !== 'https://krikbuzz-live-1317.ai.studio') {
       res.status(403).json({ error: 'Forbidden origin.' });
       return;
     }

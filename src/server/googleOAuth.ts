@@ -139,7 +139,7 @@ function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
 
 export async function createGoogleAuthorizationUrl(): Promise<{
   url: string;
-  clientProof: string;
+  stateNonceCookie: string;
 }> {
   const config = getGoogleOAuthConfig();
   if (!config.configured) throw new Error('Google OAuth is not configured.');
@@ -170,28 +170,31 @@ export async function createGoogleAuthorizationUrl(): Promise<{
 
   return {
     url: `${GOOGLE_AUTHORIZE_URL}?${params.toString()}`,
-    clientProof: stateNonce,
+    stateNonceCookie: stateNonce,
   };
 }
 
-// The random OAuth state authenticates the callback; the separate browser-held
-// proof is never sent to Google. Both records are consumed atomically.
+// Atomic, single-use database handoffs work across Cloud Run instances.
 export async function consumeGoogleOAuthState(
   incomingState: string | undefined,
-): Promise<{ oidcNonce: string; codeVerifier: string; proofHash: string } | null> {
-  if (!incomingState || !/^[a-f0-9]{64}$/.test(incomingState)) return null;
+  cookieNonce: string | undefined,
+): Promise<{ oidcNonce: string; codeVerifier: string } | null> {
+  if (!incomingState || !cookieNonce) return null;
   const result = await getDb().execute(sql`DELETE FROM google_oauth_attempts
-    WHERE id = ${incomingState} AND kind = 'state' AND expires_at > now()
-    RETURNING oidc_nonce, code_verifier, nonce_hash`);
-  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string; nonce_hash: string } | undefined;
-  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier, proofHash: row.nonce_hash } : null;
+    WHERE id = ${incomingState} AND kind = 'state'
+      AND nonce_hash = ${sha256Hex(cookieNonce)} AND expires_at > now()
+    RETURNING oidc_nonce, code_verifier`);
+  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string } | undefined;
+  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier } : null;
 }
 
-export async function createHandoffSession(token: string, user: PublicUser, proofHash: string): Promise<void> {
+export async function createHandoffSession(token: string, user: PublicUser): Promise<string> {
+  const handoffId = crypto.randomBytes(32).toString('base64url');
   await getDb().execute(sql`INSERT INTO google_oauth_attempts
     (id, kind, payload, expires_at)
-    VALUES (${proofHash}, 'handoff', ${JSON.stringify({ token, user })},
+    VALUES (${sha256Hex(handoffId)}, 'handoff', ${JSON.stringify({ token, user })},
       now() + interval '2 minutes')`);
+  return handoffId;
 }
 
 export async function consumeHandoffSession(
@@ -430,9 +433,9 @@ export async function findOrCreateGoogleUser(
   return created!;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string, handoff?: string): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? { type: 'OAUTH_AUTH_SUCCESS', handoff }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google authentication failed.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
@@ -452,6 +455,7 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
         var msg = ${safeJson};
         if (window.opener) {
           window.opener.postMessage(msg, window.location.origin);
+          window.opener.postMessage(msg, 'https://krikbuzz-live-1317.ai.studio');
           window.close();
         } else {
           window.location.href = '/';

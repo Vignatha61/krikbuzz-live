@@ -175,7 +175,7 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="StrongPassword123!" ADMIN_NAME="Ma
 | `POST` | `/api/auth/verify-reset-otp` | Public | Exchanges valid reset OTP for single-use reset token. |
 | `POST` | `/api/auth/reset-password` | Public | Resets password and invalidates prior sessions. |
 | `GET` | `/api/auth/google/status` | Public | Reports whether Google OAuth is configured. |
-| `GET` | `/api/auth/google/url` | Public | Generates OAuth authorization URL with CSRF state cookie. |
+| `GET` | `/api/auth/google/start` | Public | Generates OAuth authorization URL with CSRF state cookie. |
 | `GET` | `/auth/callback` | Public | Handles Google OAuth redirect callback. |
 | `POST` | `/api/auth/google/session` | Public | Exchanges one-time handoff cookie for JWT. |
 | `POST` | `/api/auth/firebase-session` | Public | Verifies Firebase ID token and issues app session JWT. |

@@ -808,12 +808,9 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     }
 
     try {
-      const { url, stateNonceCookie } = await createGoogleAuthorizationUrl();
-      res.cookie(OAUTH_STATE_COOKIE_NAME, stateNonceCookie, {
-        ...OAUTH_STATE_COOKIE_OPTIONS,
-        maxAge: 10 * 60 * 1000,
-      });
-      res.json({ url });
+      const { url, clientProof } = await createGoogleAuthorizationUrl();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ url, clientProof });
     } catch (err) {
       console.error('[oauth] Failed to build Google authorization URL:', err);
       res.status(500).json({ error: 'Unable to start Google sign-in right now.' });
@@ -824,10 +821,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     const error = typeof req.query.error === 'string' ? req.query.error : undefined;
     const code = typeof req.query.code === 'string' ? req.query.code : undefined;
     const state = typeof req.query.state === 'string' ? req.query.state : undefined;
-    const cookies = parseCookies(req.headers.cookie);
-    const stateNonce = cookies[OAUTH_STATE_COOKIE_NAME];
 
-    res.clearCookie(OAUTH_STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_OPTIONS);
 
     if (error) {
       const safeError =
@@ -838,7 +832,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
       return;
     }
 
-    const pending = await consumeGoogleOAuthState(state, stateNonce);
+    const pending = await consumeGoogleOAuthState(state);
     if (!code || !pending) {
       res
         .status(400)
@@ -869,11 +863,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
         tv: userRow.tokenVersion,
       });
 
-      const handoffId = await createHandoffSession(token, publicUser);
-      res.cookie(GOOGLE_HANDOFF_COOKIE_NAME, handoffId, {
-        ...GOOGLE_HANDOFF_COOKIE_OPTIONS,
-        maxAge: 2 * 60 * 1000,
-      });
+      await createHandoffSession(token, publicUser, pending.proofHash);
       res.status(200).type('html').send(renderOAuthCallbackHtml(true));
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Authentication failed.';
@@ -905,9 +895,8 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
       return;
     }
 
-    const cookies = parseCookies(req.headers.cookie);
-    const handoffId = cookies[GOOGLE_HANDOFF_COOKIE_NAME];
-    res.clearCookie(GOOGLE_HANDOFF_COOKIE_NAME, GOOGLE_HANDOFF_COOKIE_OPTIONS);
+    const handoffId = typeof req.body?.proof === 'string' ? req.body.proof : undefined;
+    res.setHeader('Cache-Control', 'no-store');
 
     let session: Awaited<ReturnType<typeof consumeHandoffSession>>;
     try {

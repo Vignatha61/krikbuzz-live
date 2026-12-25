@@ -32,7 +32,6 @@ import {
   formatOvers,
   generateBallOutcome,
   getOverPredictionState,
-  isImportantDelivery,
   scorePrediction,
 } from './cricketUtils.ts';
 import {
@@ -388,7 +387,7 @@ export async function ensureDemoMatchSeeded(): Promise<void> {
 
     // Seed 6 initial opening deliveries so the scoreboard immediately has live context
     for (let i = 0; i < 6; i++) {
-      await simulateNextBall(DEMO_MATCH_ID, { skipAiCommentary: true });
+      await simulateNextBall(DEMO_MATCH_ID);
     }
     return;
   }
@@ -1488,10 +1487,10 @@ export async function simulateNextBall(
         // Emit immediately (<1s) without blocking on AI commentary
         callbacks.onBall?.(ballDTO, matchSummary);
 
-        // Only call Gemini for configured important match events (e.g., wickets and sixes),
-        // never on every routine ball delivery, so free-tier quota is reserved for users.
+        // Attempt commentary for every delivery asynchronously. The AI budget and
+        // provider limits still apply; the stored factual template remains the fallback.
         const aiCommentaryEnabled = process.env.AI_COMMENTARY_ENABLED !== 'false';
-        if (!options?.skipAiCommentary && aiCommentaryEnabled && isImportantDelivery(ballDTO)) {
+        if (!options?.skipAiCommentary && aiCommentaryEnabled) {
           void (async () => {
             const aiLine = await generateBallAiCommentary(ballDTO);
             if (!aiLine) return;

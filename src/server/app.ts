@@ -782,7 +782,12 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
       return;
     }
     try {
-      const { url, stateNonceCookie } = await createGoogleAuthorizationUrl();
+      const proofHash = typeof req.query.proof_hash === 'string' ? req.query.proof_hash : '';
+      if (!/^[a-f0-9]{64}$/.test(proofHash)) {
+        res.status(400).type('text').send('Invalid sign-in request.');
+        return;
+      }
+      const { url, stateNonceCookie } = await createGoogleAuthorizationUrl(proofHash);
       res.setHeader('Cache-Control', 'no-store');
       res.cookie(OAUTH_STATE_COOKIE_NAME, stateNonceCookie, {
         httpOnly: true, secure: true, sameSite: 'lax',
@@ -843,7 +848,7 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
         tv: userRow.tokenVersion,
       });
 
-      const handoff = await createHandoffSession(token, publicUser);
+      const handoff = await createHandoffSession(token, publicUser, pending.clientProofHash);
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).type('html').send(renderOAuthCallbackHtml(true, undefined, handoff));
     } catch (err) {

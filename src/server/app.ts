@@ -71,10 +71,7 @@ import {
   getExpectedOrigin,
   getGoogleOAuthConfig,
   getGoogleRedirectUri,
-  GOOGLE_HANDOFF_COOKIE_NAME,
   isAllowedRequestOrigin,
-  OAUTH_STATE_COOKIE_NAME,
-  parseCookies,
   renderOAuthCallbackHtml,
   verifyGoogleIdToken,
 } from './googleOAuth.ts';
@@ -765,20 +762,6 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
   });
 
   // --- GOOGLE OAUTH / OPENID CONNECT ---
-  const OAUTH_STATE_COOKIE_OPTIONS = {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'none' as const,
-    path: '/auth/callback',
-  };
-
-  const GOOGLE_HANDOFF_COOKIE_OPTIONS = {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'none' as const,
-    path: '/api/auth/google/session',
-  };
-
   app.get('/api/auth/google/status', (_req, res) => {
     const config = getGoogleOAuthConfig();
     res.json({

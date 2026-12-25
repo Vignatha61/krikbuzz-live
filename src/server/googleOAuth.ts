@@ -433,11 +433,9 @@ export async function findOrCreateGoogleUser(
   return created!;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string, handoff?: string): string {
-  const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS', handoff }
-    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google authentication failed.' };
-  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string, _handoff?: string): string {
+  // The app polls with its private proof; never send credentials through the popup.
+  const safeJson = JSON.stringify({ success }).replace(/</g, '\\u003c');
   const statusText = success
     ? 'Google sign-in complete. This window will close automatically.'
     : 'Google sign-in could not be completed. You can close this window and try again.';
@@ -452,13 +450,9 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string,
   <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;">
     <script>
       (function () {
-        var msg = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
-          window.opener.postMessage(msg, 'https://krikbuzz-live-1317.ai.studio');
+        var result = ${safeJson};
+        if (result.success) {
           window.close();
-        } else {
-          window.location.href = '/';
         }
       })();
     </script>

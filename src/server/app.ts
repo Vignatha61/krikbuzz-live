@@ -137,7 +137,7 @@ function isTrustedApiOrigin(req: express.Request): boolean {
   if (!originHeader) return true;
   try {
     const parsedOrigin = new URL(originHeader).origin;
-    if (parsedOrigin === getExpectedOrigin()) return true;
+    if (parsedOrigin === getExpectedOrigin() || parsedOrigin === 'https://krikbuzz-live-1317.ai.studio') return true;
     const forwardedHost =
       typeof req.headers['x-forwarded-host'] === 'string'
         ? req.headers['x-forwarded-host'].split(',')[0]!.trim()

@@ -71,6 +71,9 @@ import {
   getExpectedOrigin,
   getGoogleOAuthConfig,
   getGoogleRedirectUri,
+  GOOGLE_HANDOFF_COOKIE_NAME,
+  OAUTH_STATE_COOKIE_NAME,
+  parseCookies,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
   verifyGoogleIdToken,
@@ -770,33 +773,25 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
     });
   });
 
-  app.get('/api/auth/google/url', async (req, res) => {
+  // Navigate the popup here as a top-level page so the state cookie is
+  // first-party on the callback host, even when the app is embedded elsewhere.
+  app.get('/api/auth/google/start', async (req, res) => {
     const rate = oauthRateLimiter.check(`oauth-url:${clientIp(req)}`);
     if (!rate.allowed) {
-      res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
-      res.status(429).json({
-        error: 'Too many Google sign-in requests. Please wait a moment.',
-        retryAfterMs: rate.retryAfterMs,
-      });
+      res.status(429).type('text').send('Too many sign-in attempts. Please try again later.');
       return;
     }
-
-    const config = getGoogleOAuthConfig();
-    if (!config.configured) {
-      res.status(503).json({
-        error:
-          'Google sign-in is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Settings > Secrets.',
-      });
-      return;
-    }
-
     try {
-      const { url, clientProof } = await createGoogleAuthorizationUrl();
+      const { url, stateNonceCookie } = await createGoogleAuthorizationUrl();
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ url, clientProof });
-    } catch (err) {
-      console.error('[oauth] Failed to build Google authorization URL:', err);
-      res.status(500).json({ error: 'Unable to start Google sign-in right now.' });
+      res.cookie(OAUTH_STATE_COOKIE_NAME, stateNonceCookie, {
+        httpOnly: true, secure: true, sameSite: 'lax',
+        path: '/auth/callback', maxAge: 10 * 60 * 1000,
+      });
+      res.redirect(302, url);
+    } catch {
+      console.error('[oauth] Unable to start Google sign-in.');
+      res.status(500).type('text').send('Unable to start Google sign-in.');
     }
   });
 
@@ -815,7 +810,9 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
       return;
     }
 
-    const pending = await consumeGoogleOAuthState(state);
+    const stateNonce = parseCookies(req.headers.cookie)[OAUTH_STATE_COOKIE_NAME];
+    res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/auth/callback', secure: true, httpOnly: true, sameSite: 'lax' });
+    const pending = await consumeGoogleOAuthState(state, stateNonce);
     if (!code || !pending) {
       res
         .status(400)
@@ -846,8 +843,9 @@ export function createApiApp(options: ApiAppOptions = {}): Express {
         tv: userRow.tokenVersion,
       });
 
-      await createHandoffSession(token, publicUser, pending.proofHash);
-      res.status(200).type('html').send(renderOAuthCallbackHtml(true));
+      const handoff = await createHandoffSession(token, publicUser);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).type('html').send(renderOAuthCallbackHtml(true, undefined, handoff));
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Authentication failed.';
       console.error('[oauth] Google callback failed:', detail);

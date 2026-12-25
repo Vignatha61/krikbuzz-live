@@ -433,9 +433,9 @@ export async function findOrCreateGoogleUser(
   return created!;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string, handoff?: string): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? { type: 'OAUTH_AUTH_SUCCESS', handoff }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google authentication failed.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
@@ -455,6 +455,7 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
         var msg = ${safeJson};
         if (window.opener) {
           window.opener.postMessage(msg, window.location.origin);
+          window.opener.postMessage(msg, 'https://krikbuzz-live-1317.ai.studio');
           window.close();
         } else {
           window.location.href = '/';

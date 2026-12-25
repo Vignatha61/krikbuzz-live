@@ -137,7 +137,7 @@ function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
   return { codeVerifier, codeChallenge };
 }
 
-export async function createGoogleAuthorizationUrl(): Promise<{
+export async function createGoogleAuthorizationUrl(clientProofHash?: string): Promise<{
   url: string;
   stateNonceCookie: string;
 }> {
@@ -152,8 +152,8 @@ export async function createGoogleAuthorizationUrl(): Promise<{
   const db = getDb();
   await db.execute(sql`DELETE FROM google_oauth_attempts WHERE expires_at <= now()`);
   await db.execute(sql`INSERT INTO google_oauth_attempts
-    (id, kind, nonce_hash, oidc_nonce, code_verifier, expires_at)
-    VALUES (${state}, 'state', ${sha256Hex(stateNonce)}, ${oidcNonce}, ${codeVerifier},
+    (id, kind, nonce_hash, oidc_nonce, code_verifier, payload, expires_at)
+    VALUES (${state}, 'state', ${sha256Hex(stateNonce)}, ${oidcNonce}, ${codeVerifier}, ${clientProofHash || null},
       now() + interval '10 minutes')`);
 
   const params = new URLSearchParams({
@@ -178,21 +178,21 @@ export async function createGoogleAuthorizationUrl(): Promise<{
 export async function consumeGoogleOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
-): Promise<{ oidcNonce: string; codeVerifier: string } | null> {
+): Promise<{ oidcNonce: string; codeVerifier: string; clientProofHash: string | null } | null> {
   if (!incomingState || !cookieNonce) return null;
   const result = await getDb().execute(sql`DELETE FROM google_oauth_attempts
     WHERE id = ${incomingState} AND kind = 'state'
       AND nonce_hash = ${sha256Hex(cookieNonce)} AND expires_at > now()
-    RETURNING oidc_nonce, code_verifier`);
-  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string } | undefined;
-  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier } : null;
+    RETURNING oidc_nonce, code_verifier, payload`);
+  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string; payload: string | null } | undefined;
+  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier, clientProofHash: row.payload } : null;
 }
 
-export async function createHandoffSession(token: string, user: PublicUser): Promise<string> {
+export async function createHandoffSession(token: string, user: PublicUser, clientProofHash?: string | null): Promise<string> {
   const handoffId = crypto.randomBytes(32).toString('base64url');
   await getDb().execute(sql`INSERT INTO google_oauth_attempts
     (id, kind, payload, expires_at)
-    VALUES (${sha256Hex(handoffId)}, 'handoff', ${JSON.stringify({ token, user })},
+    VALUES (${clientProofHash || sha256Hex(handoffId)}, 'handoff', ${JSON.stringify({ token, user })},
       now() + interval '2 minutes')`);
   return handoffId;
 }

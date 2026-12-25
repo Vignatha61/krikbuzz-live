@@ -433,7 +433,7 @@ export async function findOrCreateGoogleUser(
   return created!;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string, _handoff?: string): string {
+export function renderOAuthCallbackHtml(success: boolean, _errorMessage?: string, _handoff?: string): string {
   // The app polls with its private proof; never send credentials through the popup.
   const safeJson = JSON.stringify({ success }).replace(/</g, '\\u003c');
   const statusText = success

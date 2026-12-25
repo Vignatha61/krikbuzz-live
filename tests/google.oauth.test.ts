@@ -7,6 +7,7 @@ import { hashPassword } from '../src/server/auth.ts';
 import { createApiApp } from '../src/server/app.ts';
 import {
   GOOGLE_HANDOFF_COOKIE_NAME,
+  GOOGLE_INITIATOR_COOKIE_NAME,
   OAUTH_STATE_COOKIE_NAME,
   resetGoogleOAuthStateForTests,
   setGoogleOAuthHandlersForTests,
@@ -98,11 +99,13 @@ describe('Google OAuth / OpenID Connect authentication security', () => {
     ]);
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     process.env.APP_URL = TEST_ORIGIN;
     process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
     process.env.GOOGLE_CLIENT_SECRET = 'test-client-secret-placeholder';
-    resetGoogleOAuthStateForTests();
+    delete process.env.APP_PUBLIC_URL;
+    delete process.env.ALLOWED_OAUTH_ORIGINS;
+    await resetGoogleOAuthStateForTests();
     seenExchangeParams = null;
     seenVerifyNonce = null;
 
@@ -120,13 +123,15 @@ describe('Google OAuth / OpenID Connect authentication security', () => {
 
   afterAll(async () => {
     setGoogleOAuthHandlersForTests(null);
-    resetGoogleOAuthStateForTests();
+    await resetGoogleOAuthStateForTests();
     if (prevAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = prevAppUrl;
     if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
     else process.env.GOOGLE_CLIENT_ID = prevClientId;
     if (prevClientSecret === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
     else process.env.GOOGLE_CLIENT_SECRET = prevClientSecret;
+    delete process.env.APP_PUBLIC_URL;
+    delete process.env.ALLOWED_OAUTH_ORIGINS;
     await closeDatabase();
   });
 
@@ -436,5 +441,197 @@ describe('Google OAuth / OpenID Connect authentication security', () => {
     expect(cb.status).toBe(400);
     expect(cb.text).toContain('OAUTH_AUTH_ERROR');
     expect(cb.text).toContain('different Google account');
+  });
+
+  it('completes OAuth across separate server instances using shared DB state and single-use handoff', async () => {
+    mockedIdentity = {
+      sub: 'google-sub-multi-instance',
+      email: 'multi-instance@krikbuzz.test',
+      emailVerified: true,
+      name: 'Multi Instance Fan',
+    };
+
+    const instanceA = createApiApp();
+    const instanceB = createApiApp();
+    const instanceC = createApiApp();
+
+    // Instance A initiates OAuth
+    const startRes = await request(instanceA).get('/api/auth/google/url');
+    expect(startRes.status).toBe(200);
+    const authUrl = new URL(startRes.body.url as string);
+    const state = authUrl.searchParams.get('state') ?? '';
+    const stateCookie = extractCookieValue(startRes.headers['set-cookie'], OAUTH_STATE_COOKIE_NAME) ?? '';
+
+    // Instance B handles Google callback
+    const cbRes = await request(instanceB)
+      .get('/auth/callback')
+      .set('Cookie', `${OAUTH_STATE_COOKIE_NAME}=${stateCookie}`)
+      .query({ code: 'multi-instance-code', state });
+    expect(cbRes.status).toBe(200);
+    expect(cbRes.text).toContain('OAUTH_AUTH_SUCCESS');
+    expect(cbRes.text).not.toContain('window.location.href');
+    expect(cbRes.text).toContain(JSON.stringify(TEST_ORIGIN));
+    const handoffId = extractCookieValue(cbRes.headers['set-cookie'], GOOGLE_HANDOFF_COOKIE_NAME) ?? '';
+    expect(handoffId).toBeTruthy();
+
+    // Replaying the same state against Instance C fails (single-use in shared DB)
+    const replayCb = await request(instanceC)
+      .get('/auth/callback')
+      .set('Cookie', `${OAUTH_STATE_COOKIE_NAME}=${stateCookie}`)
+      .query({ code: 'multi-instance-code-replay', state });
+    expect(replayCb.status).toBe(400);
+    expect(replayCb.text).toContain('OAUTH_AUTH_ERROR');
+    expect(replayCb.text).not.toContain('window.location.href');
+
+    // Instance C claims the single-use handoff session
+    const claimRes = await request(instanceC)
+      .post('/api/auth/google/session')
+      .set('Origin', TEST_ORIGIN)
+      .set('Cookie', `${GOOGLE_HANDOFF_COOKIE_NAME}=${handoffId}`);
+    expect(claimRes.status).toBe(200);
+    expect(claimRes.body.token).toBeTruthy();
+    expect(claimRes.body.user.email).toBe('multi-instance@krikbuzz.test');
+    expect(claimRes.body.user.role).toBe('fan');
+
+    // Replaying the handoff cookie on Instance A fails with 401
+    const replayClaim = await request(instanceA)
+      .post('/api/auth/google/session')
+      .set('Origin', TEST_ORIGIN)
+      .set('Cookie', `${GOOGLE_HANDOFF_COOKIE_NAME}=${handoffId}`);
+    expect(replayClaim.status).toBe(401);
+  });
+
+  it('supports cross-origin ai.studio -> run.app OAuth via /auth/google/start with bound proof and initiator cookie', async () => {
+    const publicOrigin = 'https://krikbuzz-live.ai.studio';
+    process.env.ALLOWED_OAUTH_ORIGINS = publicOrigin;
+    mockedIdentity = {
+      sub: 'google-sub-cross-origin',
+      email: 'cross-origin@krikbuzz.test',
+      emailVerified: true,
+      name: 'Cross Origin Fan',
+    };
+
+    const instancePublic = createApiApp();
+    const instanceCallback = createApiApp();
+
+    // Reject unallowlisted Origin on /api/auth/google/url
+    const badStart = await request(instancePublic)
+      .get('/api/auth/google/url')
+      .set('Origin', 'https://evil-applet.ai.studio');
+    expect(badStart.status).toBe(403);
+
+    // 1. Main window on ai.studio requests auth URL
+    const urlRes = await request(instancePublic)
+      .get('/api/auth/google/url')
+      .set('Origin', publicOrigin);
+    expect(urlRes.status).toBe(200);
+    expect(urlRes.body.crossOrigin).toBe(true);
+    expect(urlRes.body.callbackOrigin).toBe(TEST_ORIGIN);
+    const clientProof = urlRes.body.clientProof as string;
+    expect(clientProof).toBeTruthy();
+    const initiatorCookie = extractCookieValue(urlRes.headers['set-cookie'], GOOGLE_INITIATOR_COOKIE_NAME) ?? '';
+    expect(initiatorCookie).toBeTruthy();
+    const startUrl = new URL(urlRes.body.url as string);
+    expect(startUrl.origin).toBe(TEST_ORIGIN);
+    expect(startUrl.pathname).toBe('/auth/google/start');
+
+    // 2. Popup opens /auth/google/start on APP_URL (run.app) -> sets oauth_state_nonce on APP_URL and 302s to Google
+    const startHop = await request(instanceCallback).get(
+      `${startUrl.pathname}${startUrl.search}`,
+    );
+    expect(startHop.status).toBe(302);
+    const googleUrl = new URL(startHop.headers.location as string);
+    expect(googleUrl.origin).toBe('https://accounts.google.com');
+    expect(googleUrl.searchParams.get('redirect_uri')).toBe(TEST_REDIRECT_URI);
+    const state = googleUrl.searchParams.get('state') ?? '';
+    const stateCookie = extractCookieValue(startHop.headers['set-cookie'], OAUTH_STATE_COOKIE_NAME) ?? '';
+    expect(stateCookie).toBeTruthy();
+
+    // Start URL is strictly single-use
+    const replayStart = await request(instanceCallback).get(
+      `${startUrl.pathname}${startUrl.search}`,
+    );
+    expect(replayStart.status).toBe(400);
+    expect(replayStart.text).toContain('OAUTH_AUTH_ERROR');
+
+    // 3. Google redirects back to /auth/callback on APP_URL (run.app)
+    const cbRes = await request(instanceCallback)
+      .get('/auth/callback')
+      .set('Cookie', `${OAUTH_STATE_COOKIE_NAME}=${stateCookie}`)
+      .query({ code: 'cross-origin-code', state });
+    expect(cbRes.status).toBe(200);
+    expect(cbRes.text).toContain('OAUTH_AUTH_SUCCESS');
+    expect(cbRes.text).toContain(JSON.stringify(publicOrigin));
+    expect(cbRes.text).not.toContain('window.location.href');
+
+    // 4. Cross-origin claim without proof -> 401
+    const noProof = await request(instancePublic)
+      .post('/api/auth/google/session')
+      .set('Origin', publicOrigin)
+      .set('Cookie', `${GOOGLE_INITIATOR_COOKIE_NAME}=${initiatorCookie}`);
+    expect(noProof.status).toBe(401);
+
+    // 5. Cross-origin claim with wrong Origin -> 403
+    const wrongOrigin = await request(instancePublic)
+      .post('/api/auth/google/session')
+      .set('Origin', 'https://evil-applet.ai.studio')
+      .set('Cookie', `${GOOGLE_INITIATOR_COOKIE_NAME}=${initiatorCookie}`)
+      .send({ proof: clientProof });
+    expect(wrongOrigin.status).toBe(403);
+
+    // 6. Cross-origin claim with proof + matching Origin + initiator cookie -> 200
+    const claimed = await request(instancePublic)
+      .post('/api/auth/google/session')
+      .set('Origin', publicOrigin)
+      .set('Cookie', `${GOOGLE_INITIATOR_COOKIE_NAME}=${initiatorCookie}`)
+      .send({ proof: clientProof });
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.token).toBeTruthy();
+    expect(claimed.body.user.email).toBe('cross-origin@krikbuzz.test');
+    expect(claimed.body.user.role).toBe('fan');
+
+    // 7. Single-use proof replay fails with 401
+    const replayClaim = await request(instancePublic)
+      .post('/api/auth/google/session')
+      .set('Origin', publicOrigin)
+      .set('Cookie', `${GOOGLE_INITIATOR_COOKIE_NAME}=${initiatorCookie}`)
+      .send({ proof: clientProof });
+    expect(replayClaim.status).toBe(401);
+  });
+
+  it('persists cross-origin callback error so the main window receives the failure reason', async () => {
+    const publicOrigin = 'https://krikbuzz-live.ai.studio';
+    process.env.ALLOWED_OAUTH_ORIGINS = publicOrigin;
+
+    const instancePublic = createApiApp();
+    const instanceCallback = createApiApp();
+
+    const urlRes = await request(instancePublic)
+      .get('/api/auth/google/url')
+      .set('Origin', publicOrigin);
+    const clientProof = urlRes.body.clientProof as string;
+    const initiatorCookie = extractCookieValue(urlRes.headers['set-cookie'], GOOGLE_INITIATOR_COOKIE_NAME) ?? '';
+    const startUrl = new URL(urlRes.body.url as string);
+
+    const startHop = await request(instanceCallback).get(`${startUrl.pathname}${startUrl.search}`);
+    const googleUrl = new URL(startHop.headers.location as string);
+    const state = googleUrl.searchParams.get('state') ?? '';
+    const stateCookie = extractCookieValue(startHop.headers['set-cookie'], OAUTH_STATE_COOKIE_NAME) ?? '';
+
+    const cancelled = await request(instanceCallback)
+      .get('/auth/callback')
+      .set('Cookie', `${OAUTH_STATE_COOKIE_NAME}=${stateCookie}`)
+      .query({ error: 'access_denied', state });
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.text).toContain(JSON.stringify(publicOrigin));
+    expect(cancelled.text).not.toContain('window.location.href');
+
+    const claimError = await request(instancePublic)
+      .post('/api/auth/google/session')
+      .set('Origin', publicOrigin)
+      .set('Cookie', `${GOOGLE_INITIATOR_COOKIE_NAME}=${initiatorCookie}`)
+      .send({ proof: clientProof });
+    expect(claimError.status).toBe(400);
+    expect(claimError.body.error).toContain('cancelled');
   });
 });

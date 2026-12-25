@@ -243,14 +243,20 @@ export const api = {
     apiRequest<{ configured: boolean; redirectUri: string }>('/api/auth/google/status'),
 
   googleAuthUrl: () =>
-    apiRequest<{ url: string }>('/api/auth/google/url', {
+    apiRequest<{
+      url: string;
+      callbackOrigin?: string;
+      crossOrigin?: boolean;
+      clientProof?: string;
+    }>('/api/auth/google/url', {
       credentials: 'include',
     }),
 
-  claimGoogleSession: () =>
+  claimGoogleSession: (proof?: string) =>
     apiRequest<{ token: string; user: PublicUser }>('/api/auth/google/session', {
       method: 'POST',
       credentials: 'include',
+      ...(proof ? { body: JSON.stringify({ proof }) } : {}),
     }),
 
   firebaseSession: (idToken: string) =>

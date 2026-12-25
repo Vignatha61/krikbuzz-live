@@ -373,3 +373,46 @@ export const pushSubscriptions = pgTable(
   ],
 );
 
+export const oauthStates = pgTable(
+  'oauth_states',
+  {
+    stateHash: text('state_hash').primaryKey(),
+    nonceHash: text('nonce_hash'),
+    oidcNonce: text('oidc_nonce').notNull(),
+    codeVerifier: text('code_verifier').notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    initiatorOrigin: text('initiator_origin').notNull(),
+    clientBindingHash: text('client_binding_hash'),
+    initiatorCookieHash: text('initiator_cookie_hash'),
+    startProofHash: text('start_proof_hash'),
+    startConsumedAt: timestamp('start_consumed_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('oauth_states_expires_at_idx').on(table.expiresAt)],
+);
+
+export const oauthHandoffs = pgTable(
+  'oauth_handoffs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    handoffHash: text('handoff_hash').notNull(),
+    status: text('status').notNull().default('completed'),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    errorMessage: text('error_message'),
+    initiatorOrigin: text('initiator_origin').notNull(),
+    clientBindingHash: text('client_binding_hash'),
+    initiatorCookieHash: text('initiator_cookie_hash'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('oauth_handoffs_hash_unique_idx').on(table.handoffHash),
+    uniqueIndex('oauth_handoffs_client_binding_unique_idx')
+      .on(table.clientBindingHash)
+      .where(sql`${table.clientBindingHash} IS NOT NULL`),
+    index('oauth_handoffs_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
+

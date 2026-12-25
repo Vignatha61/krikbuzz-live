@@ -139,7 +139,7 @@ function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
 
 export async function createGoogleAuthorizationUrl(): Promise<{
   url: string;
-  stateNonceCookie: string;
+  clientProof: string;
 }> {
   const config = getGoogleOAuthConfig();
   if (!config.configured) throw new Error('Google OAuth is not configured.');
@@ -170,31 +170,28 @@ export async function createGoogleAuthorizationUrl(): Promise<{
 
   return {
     url: `${GOOGLE_AUTHORIZE_URL}?${params.toString()}`,
-    stateNonceCookie: stateNonce,
+    clientProof: stateNonce,
   };
 }
 
-// Atomic, single-use database handoffs work across Cloud Run instances.
+// The random OAuth state authenticates the callback; the separate browser-held
+// proof is never sent to Google. Both records are consumed atomically.
 export async function consumeGoogleOAuthState(
   incomingState: string | undefined,
-  cookieNonce: string | undefined,
-): Promise<{ oidcNonce: string; codeVerifier: string } | null> {
-  if (!incomingState || !cookieNonce) return null;
+): Promise<{ oidcNonce: string; codeVerifier: string; proofHash: string } | null> {
+  if (!incomingState || !/^[a-f0-9]{64}$/.test(incomingState)) return null;
   const result = await getDb().execute(sql`DELETE FROM google_oauth_attempts
-    WHERE id = ${incomingState} AND kind = 'state'
-      AND nonce_hash = ${sha256Hex(cookieNonce)} AND expires_at > now()
-    RETURNING oidc_nonce, code_verifier`);
-  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string } | undefined;
-  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier } : null;
+    WHERE id = ${incomingState} AND kind = 'state' AND expires_at > now()
+    RETURNING oidc_nonce, code_verifier, nonce_hash`);
+  const row = result.rows[0] as { oidc_nonce: string; code_verifier: string; nonce_hash: string } | undefined;
+  return row ? { oidcNonce: row.oidc_nonce, codeVerifier: row.code_verifier, proofHash: row.nonce_hash } : null;
 }
 
-export async function createHandoffSession(token: string, user: PublicUser): Promise<string> {
-  const handoffId = crypto.randomBytes(32).toString('base64url');
+export async function createHandoffSession(token: string, user: PublicUser, proofHash: string): Promise<void> {
   await getDb().execute(sql`INSERT INTO google_oauth_attempts
     (id, kind, payload, expires_at)
-    VALUES (${sha256Hex(handoffId)}, 'handoff', ${JSON.stringify({ token, user })},
+    VALUES (${proofHash}, 'handoff', ${JSON.stringify({ token, user })},
       now() + interval '2 minutes')`);
-  return handoffId;
 }
 
 export async function consumeHandoffSession(
